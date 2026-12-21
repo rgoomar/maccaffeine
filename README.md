@@ -33,6 +33,7 @@ Click the cup in the menu bar:
 - **Keep awake**: stay awake until you turn it off.
 - **Awake for 30 minutes / 1 / 2 / 5 hours**: stay awake, then turn off automatically.
 - **Awake while app runs**: pick a running app. MacCaffeine turns off when that app quits.
+- **Allow display sleep**: let the display turn off on its normal schedule while the Mac keeps running in the background. The setting is saved and applies right away, even while a timer is running.
 - **Open at Login**: start MacCaffeine when you log in.
 - **About MacCaffeine**: show the version and a link to this repository.
 
@@ -40,7 +41,7 @@ The menu shows the current state, the end time of a timer, or why it stopped.
 
 ## How it works
 
-MacCaffeine holds the same power assertions as `caffeinate -dims`:
+MacCaffeine holds the same power assertions as `caffeinate -dims`. With **Allow display sleep** on, it holds the same assertions as `caffeinate -ims`:
 
 - No admin password and no changes to system settings.
 - macOS releases the assertions when the app quits or crashes, so your Mac cannot get stuck awake.

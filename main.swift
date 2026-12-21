@@ -7,6 +7,8 @@ import ServiceManagement
 //
 // When active it holds the same three IOKit power assertions that `caffeinate -dims` holds:
 //   PreventUserIdleDisplaySleep, PreventUserIdleSystemSleep, PreventSystemSleep.
+// With "Allow display sleep" on it skips the display assertion (like `caffeinate -ims`): the display
+// sleeps on its normal schedule while the system, and work running in the background, stays awake.
 // No root, no child process, no system settings are changed. The kernel drops the assertions
 // when this process exits for any reason (quit, crash, kill -9), so the Mac can never be left
 // unable to sleep.
@@ -17,8 +19,9 @@ import ServiceManagement
 // or when the Mac reports critical thermal pressure.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let lowBatteryPercent = 20
-    private static let assertionTypes: [CFString] = [
-        kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+    private static let allowDisplaySleepKey = "allowDisplaySleep"
+    private static let displayAssertionType = kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString
+    private static let systemAssertionTypes: [CFString] = [
         kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
         kIOPMAssertionTypePreventSystemSleep as CFString,
     ]
@@ -34,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var toggleItem: NSMenuItem!
     private var infoItem: NSMenuItem!
     private var loginItem: NSMenuItem!
+    private var displaySleepItem: NSMenuItem!
     private let appsMenu = NSMenu()
     private var watchedApp: NSRunningApplication?
     private var assertionIDs: [IOPMAssertionID] = []
@@ -42,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var endDate: Date?
     private var lastStopReason: String?
     private var active: Bool { !assertionIDs.isEmpty }
+    private var allowDisplaySleep: Bool { UserDefaults.standard.bool(forKey: Self.allowDisplaySleepKey) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -59,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appsMenu.delegate = self
         menu.addItem(withTitle: "Awake while app runs", action: nil, keyEquivalent: "").submenu = appsMenu
         menu.addItem(.separator())
+        displaySleepItem = menu.addItem(withTitle: "Allow display sleep", action: #selector(toggleDisplaySleep), keyEquivalent: "")
         loginItem = menu.addItem(withTitle: "Open at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
         menu.addItem(withTitle: "About MacCaffeine", action: #selector(about), keyEquivalent: "")
         menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q")
@@ -102,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         if menu === appsMenu { return rebuildAppsMenu() }
         toggleItem.state = active ? .on : .off
+        displaySleepItem.state = allowDisplaySleep ? .on : .off
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         if active, let end = endDate {
             infoItem.title = "Awake until " + DateFormatter.localizedString(from: end, dateStyle: .none, timeStyle: .short)
@@ -156,6 +163,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watchedApp = app
     }
 
+    /// Applies immediately: while active, swaps the assertions and keeps the current timer or watched app.
+    @objc private func toggleDisplaySleep() {
+        UserDefaults.standard.set(!allowDisplaySleep, forKey: Self.allowDisplaySleepKey)
+        guard active else { return }
+        releaseAssertions()
+        createAssertions()
+        if !active { stop(reason: "could not create power assertion") }
+    }
+
     @objc private func toggleLoginItem() {
         let service = SMAppService.mainApp
         do {
@@ -180,12 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func start() {
         guard !active else { return }
         lastStopReason = nil
-        for type in Self.assertionTypes {
-            var id = IOPMAssertionID(0)
-            let result = IOPMAssertionCreateWithName(
-                type, IOPMAssertionLevel(kIOPMAssertionLevelOn), "MacCaffeine keep awake" as CFString, &id)
-            if result == kIOReturnSuccess { assertionIDs.append(id) }
-        }
+        createAssertions()
         if active {
             limitTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 self?.checkLimits()
@@ -196,9 +207,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateIcon()
     }
 
-    private func stop(reason: String?) {
+    private func createAssertions() {
+        let types = allowDisplaySleep ? Self.systemAssertionTypes : [Self.displayAssertionType] + Self.systemAssertionTypes
+        for type in types {
+            var id = IOPMAssertionID(0)
+            let result = IOPMAssertionCreateWithName(
+                type, IOPMAssertionLevel(kIOPMAssertionLevelOn), "MacCaffeine keep awake" as CFString, &id)
+            if result == kIOReturnSuccess { assertionIDs.append(id) }
+        }
+    }
+
+    private func releaseAssertions() {
         for id in assertionIDs { IOPMAssertionRelease(id) }
         assertionIDs.removeAll()
+    }
+
+    private func stop(reason: String?) {
+        releaseAssertions()
         autoOffTimer?.invalidate()
         autoOffTimer = nil
         limitTimer?.invalidate()
